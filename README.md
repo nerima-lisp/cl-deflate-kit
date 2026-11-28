@@ -36,6 +36,7 @@ character codes above 255 are rejected.
 `:size-hint`. Its default output limit is 16 MiB. Pass `:unbounded t` to disable
 the limit explicitly; `:unbounded` cannot be combined with an output limit.
 `:max-output` is a compatibility alias for `:max-output-bytes`; pass only one.
+Passing both signals `deflate-error`, as `gzip-decode` and `zlib-decode` do.
 `:truncate-at` stops decoding after that many output bytes and returns `NIL` as
 the consumed-input value. `:size-hint` reserves output capacity without
 limiting the decoded size. Otherwise, the second value from `inflate` is the

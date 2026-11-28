@@ -21,6 +21,10 @@
   left for the failing member and `inflate-error-observed` its own size. They are
   now the limit the caller set and the total output size, including the literal
   or back-reference copy that was refused.
+- Signal `deflate-error` when `inflate` or `make-inflate-stream` gets both
+  `:max-output` and `:max-output-bytes`, as `gzip-decode` and `zlib-decode`
+  already do. Naming both is the conflict even when one value is `nil`.
+  `inflate` used to take `:max-output` and ignore the other.
 
 ## 0.4.0
 
