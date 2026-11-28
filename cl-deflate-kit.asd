@@ -12,7 +12,8 @@
   :depends-on ("cl-deflate-kit" "cl-weave") :pathname "t" :serial t
   :components ((:file "package") (:file "corrupt-fixtures") (:file "oracles")
                (:file "codec-property-tests") (:file "tests")
-               (:file "gzip-tests") (:file "brotli-tests"))
+               (:file "gzip-tests") (:file "zstd-tests")
+               (:file "brotli-tests"))
   :perform (asdf:test-op (op c) (declare (ignore op c))
              (progn
                (uiop:symbol-call "DEFLATE-KIT/TEST" "RUN-TESTS")

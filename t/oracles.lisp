@@ -326,3 +326,78 @@ encoded FEXTRA length."
       (setf hash (u64 (* (logxor hash (ash hash -33)) +ref-xxh-p2+)))
       (setf hash (u64 (* (logxor hash (ash hash -29)) +ref-xxh-p3+)))
       (logxor hash (ash hash -32)))))
+
+;;; RFC 8878 Zstandard frames made of raw and RLE blocks.
+
+(defun %ref-zstd-block-content (block)
+  (ecase (first block)
+    (:raw (second block))
+    (:rle (make-array (third block) :element-type '(unsigned-byte 8)
+                                    :initial-element (second block)))))
+
+(defun %ref-zstd-content (blocks)
+  (apply #'%prop-concat (mapcar #'%ref-zstd-block-content blocks)))
+
+(defun %ref-zstd-block-bytes (block lastp &key type-override size-override)
+  (let* ((type (or type-override (ecase (first block) (:raw 0) (:rle 1))))
+         (size (or size-override
+                   (ecase (first block) (:raw (length (second block)))
+                     (:rle (third block)))))
+         (header (logior (if lastp 1 0) (ash type 1) (ash size 3))))
+    (%prop-concat
+     (%ref-octets-from-list (list (ldb (byte 8 0) header)
+                                  (ldb (byte 8 8) header)
+                                  (ldb (byte 8 16) header)))
+     (ecase (first block)
+       (:raw (second block))
+       (:rle (%ref-octets (second block)))))))
+
+(defun %ref-zstd-frame (blocks &key checksum single-segment content-size-bytes
+                                 (window-exponent 7) (window-mantissa 0)
+                                 (dictionary-id-bytes 0) (dictionary-id 0)
+                                 content-size-override reserved-bit
+                                 corrupt-checksum)
+  "Build one Zstandard frame from BLOCKS, each (:RAW OCTETS) or (:RLE BYTE
+COUNT).  CONTENT-SIZE-BYTES is NIL (absent), 1 (single segment only), 2, 4 or
+8.  An empty BLOCKS list yields one empty raw block."
+  (let* ((blocks (or blocks (list (list :raw (%ref-octets)))))
+         (content (%ref-zstd-content blocks))
+         (size (or content-size-override (length content)))
+         (size-flag (ecase content-size-bytes
+                      ((nil 1) 0) (2 1) (4 2) (8 3)))
+         (descriptor (logior (ash size-flag 6)
+                             (if single-segment #x20 0)
+                             (if reserved-bit 8 0)
+                             (if checksum 4 0)
+                             (ecase dictionary-id-bytes (0 0) (1 1) (2 2) (4 3)))))
+    (%prop-concat
+     (%ref-octets-from-list (%ref-u32-le #xfd2fb528))
+     (%ref-octets descriptor)
+     (unless single-segment
+       (%ref-octets (logior (ash window-exponent 3) window-mantissa)))
+     (%ref-octets-from-list
+      (loop for index below dictionary-id-bytes
+            collect (ldb (byte 8 (* 8 index)) dictionary-id)))
+     (%ref-octets-from-list
+      (when content-size-bytes
+        (if (= content-size-bytes 2)
+            (%ref-u16-le (- size 256))
+            (loop for index below content-size-bytes
+                  collect (ldb (byte 8 (* 8 index)) size)))))
+     (apply #'%prop-concat
+            (loop for (block . rest) on blocks
+                  collect (%ref-zstd-block-bytes block (null rest))))
+     (when checksum
+       (%ref-octets-from-list
+        (%ref-u32-le (logxor (ldb (byte 32 0) (%ref-xxh64 content))
+                             (if corrupt-checksum corrupt-checksum 0))))))))
+
+(defun %ref-zstd-skippable (nibble payload)
+  (%prop-concat (%ref-octets-from-list (%ref-u32-le (+ #x184d2a50 nibble)))
+                (%ref-octets-from-list (%ref-u32-le (length payload)))
+                payload))
+
+(defun %ref-zstd-header-length (&key single-segment content-size-bytes
+                                  (dictionary-id-bytes 0))
+  "Octets before the first block header, including the magic number."
+  (+ 5 (if single-segment 0 1) dictionary-id-bytes (or content-size-bytes 0)))
