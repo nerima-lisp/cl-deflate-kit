@@ -376,10 +376,69 @@ checksum errors, never a limit error and never a bare DEFLATE-ERROR."
                  (assert (equalp (%prop-string-octets (fourth member-spec))
                                  (gzip-member-header-fcomment header)))))
       ;; The output limit covers all members together.
-      (if (>= limit total)
-          (assert (equalp expected (gzip-decode joined :max-output limit)))
-          (%prop-expect-error 'inflate-size-limit-exceeded
-                              (lambda () (gzip-decode joined :max-output limit))))))
+      (dolist (key '(:max-output :max-output-bytes))
+        (if (>= limit total)
+            (assert (equalp expected (gzip-decode joined key limit)))
+            ;; The condition describes the whole decode: the limit the caller
+            ;; passed, and a size past it that includes the literal or
+            ;; back-reference copy that was refused.
+            (let ((condition (%prop-expect-error
+                              'inflate-size-limit-exceeded
+                              (lambda () (gzip-decode joined key limit)))))
+              (assert (= limit (deflate-output-limit-limit condition)))
+              (assert (<= (1+ limit) (inflate-error-observed condition) total) ()
+                      "limit ~D, total ~D, observed ~D" limit total
+                      (inflate-error-observed condition)))))))
+
+  (cl-weave:it "a refused back-reference is counted in full after an earlier member"
+    ;; A 2-octet member, then a member of one literal and a 10-octet copy, under
+    ;; a limit of 5: the literal fits, and the copy would end at 2 + 1 + 10.
+    (let* ((first-octets (%ref-octets 7 8))
+           (tokens (list (list :lit 65) (list :match 10 1)))
+           (second-blocks (list (list :fixed tokens)))
+           (joined (%prop-concat
+                    (%ref-gzip-member (%ref-deflate (list (list :stored first-octets)))
+                                      first-octets)
+                    (%ref-gzip-member (%ref-deflate second-blocks)
+                                      (%ref-deflate-output second-blocks))))
+           (condition (%prop-expect-error 'inflate-size-limit-exceeded
+                                          (lambda () (gzip-decode joined :max-output 5)))))
+      (assert (= 5 (deflate-output-limit-limit condition)))
+      (assert (= 13 (inflate-error-observed condition)))))
+
+  (cl-weave:it-property "a literal or a back-reference past the aggregate limit is counted up to its end"
+      ((prior (cl-weave:gen-integer :min 1 :max 41))
+       (literals (cl-weave:gen-integer :min 1 :max 7))
+       (length (cl-weave:gen-map (lambda (offset) (+ 3 offset)) (%prop-gen-below 256)))
+       (distance-pick (cl-weave:gen-integer :min 0 :max 6))
+       (extra (cl-weave:gen-integer :min 0 :max 270))
+       (seed (%gen-seed)))
+    (let* ((rng (%ref-rng seed))
+           (first-octets (%ref-random-octets rng prior))
+           (distance (1+ (mod distance-pick literals)))
+           (tokens (append (loop repeat literals collect (list :lit (funcall rng 256)))
+                           (list (list :match length distance))))
+           (second-blocks (list (list :fixed tokens)))
+           (joined (%prop-concat
+                    (%ref-gzip-member (%ref-deflate (list (list :stored first-octets)))
+                                      first-octets)
+                    (%ref-gzip-member (%ref-deflate second-blocks)
+                                      (%ref-deflate-output second-blocks))))
+           (total (+ prior literals length))
+           ;; The first member always fits; the limit falls anywhere after it.
+           (limit (+ prior extra)))
+      (dolist (key '(:max-output :max-output-bytes))
+        (if (>= limit total)
+            (assert (= total (length (gzip-decode joined key limit))))
+            (let ((condition (%prop-expect-error
+                              'inflate-size-limit-exceeded
+                              (lambda () (gzip-decode joined key limit)))))
+              (assert (= limit (deflate-output-limit-limit condition)))
+              ;; A literal is refused alone; the copy is refused whole.
+              (assert (= (if (< limit (+ prior literals)) (1+ limit) total)
+                         (inflate-error-observed condition)) ()
+                      "prior ~D, ~D literals, copy ~D, limit ~D, observed ~D"
+                      prior literals length limit (inflate-error-observed condition)))))))
 
   (cl-weave:it-fuzz "decoders signal only DEFLATE errors on arbitrary octets"
       ((container (%prop-gen-pick '(:raw :gzip :zlib)))

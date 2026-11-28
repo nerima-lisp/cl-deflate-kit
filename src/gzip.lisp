@@ -219,9 +219,20 @@ ALLOW-TRAILING-PADDING is true, accept an all-zero suffix only after a member."
                (setf index (length input))
                (return))
              (multiple-value-bind (member next header)
-                 (%gzip-member input index
-                               (and output-limit
-                                    (- output-limit (length result))))
+                 (handler-case
+                     (%gzip-member input index
+                                   (and output-limit
+                                        (- output-limit (length result))))
+                   ;; The member was decoded against what is left of the limit;
+                   ;; report the limit the caller set and the output so far.
+                   (inflate-size-limit-exceeded (condition)
+                     (error 'inflate-size-limit-exceeded
+                            :message (deflate-error-message condition)
+                            :position (deflate-error-position condition)
+                            :reason (inflate-error-reason condition)
+                            :limit output-limit
+                            :observed (+ (length result)
+                                         (inflate-error-observed condition)))))
                (let ((old-length (length result)))
                  (setf result (adjust-array result (+ old-length (length member))))
                  (replace result member :start1 old-length))

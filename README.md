@@ -122,7 +122,12 @@ member or header. Empty or all-zero input, zero-valued bytes between members,
 and nonzero or mixed trailing data still signal `invalid-container-error`.
 
 Exceeding gzip's aggregate 16 MiB output limit signals
-`inflate-size-limit-exceeded`, a subtype of `deflate-output-limit`.
+`inflate-size-limit-exceeded`, a subtype of `deflate-output-limit`. For a
+multi-member stream, `deflate-output-limit-limit` is the limit in effect for the
+whole decode and `inflate-error-observed` is the total output size including the
+output operation that was refused: one more octet for a literal, or the whole copy
+for a back-reference, so it can exceed the limit by up to the length of the copy.
+It is not the budget left for the member being decoded.
 Malformed raw DEFLATE payloads signal `inflate-invalid-data`; malformed gzip or
 zlib framing signals `invalid-container-error`. Checksum failures signal
 `checksum-error`, which has `deflate-error-format`, `deflate-error-reason` and
