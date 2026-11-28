@@ -25,6 +25,10 @@
   `:max-output` and `:max-output-bytes`, as `gzip-decode` and `zlib-decode`
   already do. Naming both is the conflict even when one value is `nil`.
   `inflate` used to take `:max-output` and ignore the other.
+- Return a message from `deflate-error-message` for `invalid-container-error` and
+  `unsupported-container-error`. It signaled an unbound slot because gzip, zlib
+  and Zstandard container errors carry a format and a reason but no message. The
+  message is the report, such as `Invalid GZIP stream: truncated member header`.
 
 ## 0.4.0
 

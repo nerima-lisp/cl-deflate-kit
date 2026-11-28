@@ -26,6 +26,14 @@
 (export '(invalid-container-error checksum-error unsupported-container-error
           deflate-error-format deflate-error-reason register-raw-codecs))
 
+;; The signalers of container errors give a format and a reason but no message,
+;; so the DEFLATE-ERROR reader would find the slot unbound.  The report is the
+;; message.
+(defmethod deflate-error-message ((condition invalid-container-error))
+  (if (slot-boundp condition 'message)
+      (call-next-method)
+      (princ-to-string condition)))
+
 (defparameter +crc32-table+
   (let ((table (make-array 256 :element-type '(unsigned-byte 32))))
     (dotimes (index 256 table)
