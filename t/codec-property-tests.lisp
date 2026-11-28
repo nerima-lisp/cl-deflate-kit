@@ -48,6 +48,35 @@
       (assert (= (%prop-crc32 input) (%prop-u32-le encoded trailer)))
       (assert (= (length input) (%prop-u32-le encoded (+ trailer 4))))))
 
+  (cl-weave:it-property "gzip-encode stores a modification time of 32 bits and rejects any other integer"
+      ((shape (%prop-gen-shape :max-length 60))
+       (raw (cl-weave:gen-integer :min 0 :max #x7ffffffe))
+       (pick (%prop-gen-below 7))
+       (edge (%prop-gen-below 5)))
+    (let* ((input (%prop-shape-octets shape))
+           ;; The four values around the limits half the time, then values
+           ;; below, inside and above the range.
+           (mtime (if (< edge 4)
+                      (nth edge '(-1 0 4294967295 4294967296))
+                      (ecase pick
+                        (0 raw)
+                        (1 (+ raw #x80000000))
+                        (2 (- -1 raw))
+                        (3 (+ 4294967296 raw))
+                        (4 (+ (expt 2 40) raw))
+                        (5 (- raw (expt 2 64)))
+                        (6 (* (1+ raw) 4294967297)))))
+           (valid (<= 0 mtime 4294967295)))
+      (if valid
+          (let ((encoded (gzip-encode input :mtime mtime)))
+            (assert (= mtime (gzip-member-header-mtime (gzip-member-header-at encoded))))
+            (assert (= mtime (%prop-u32-le encoded 4)))
+            (assert (equalp encoded (gzip-compress input :mtime mtime))))
+          (let ((condition (%prop-expect-error 'type-error
+                                               (lambda () (gzip-encode input :mtime mtime)))))
+            (assert (eql mtime (type-error-datum condition)))
+            (assert (subtypep '(unsigned-byte 32) (type-error-expected-type condition)))))))
+
   (cl-weave:it-property "CRC-32 and Adler-32 match their bitwise definitions"
       ((shape (%prop-gen-shape)))
     (let ((input (%prop-shape-octets shape)))
