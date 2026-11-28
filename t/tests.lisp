@@ -118,6 +118,39 @@
                                                 (ldb (byte 8 8) length)))))))
         (assert (eq :reserved-block-type (inflate-error-reason condition)))))))
 
+(cl-weave:describe "cl-deflate-kit condition reports"
+  (cl-weave:it "prints a report for each condition class the library signals, naming the byte when it has one"
+    ;; Finite domain: one instance of each condition class.  CHECKSUM-ERROR is
+    ;; left out: its report cannot be printed (deviation ledger entry).
+    (let* ((input (%prop-octets :text 3 40))
+           (frame (%ref-zstd-frame (list (list :raw (%prop-octets :text 4 10)))))
+           (deflater (make-deflater)))
+      (deflater-finish deflater)
+      (dolist (call (list
+                     (lambda () (inflate (%ref-octets 7 0)))
+                     (lambda () (inflate (deflate input) :max-output 1))
+                     (lambda () (gzip-decode (%ref-octets)))
+                     (lambda () (zlib-decode (%ref-zlib-stream (%ref-deflate nil) input :fdict t)))
+                     (lambda () (deflate input :level 10))
+                     (lambda () (deflater-write deflater input))
+                     (lambda () (deflate input :raw nil))
+                     (lambda () (zstd-decode (%ref-octets)))
+                     (lambda () (zstd-decode frame :max-output-bytes 1))
+                     (lambda () (zstd-decode frame :max-input-bytes 1))
+                     (lambda () (zstd-decode (%ref-octets 1 2 3)))
+                     (lambda () (brotli-decode (%ref-octets 0)))
+                     (lambda () (brotli-decode (%ref-brotli-stream 16 (list (list :data input)))
+                                               :max-output-bytes 1))
+                     (lambda () (let ((stream (make-brotli-stream :max-input-bytes 1)))
+                                  (brotli-stream-push stream input)))))
+        (let* ((condition (%prop-expect-error 'deflate-error call))
+               (report (princ-to-string condition))
+               (position (deflate-error-position condition)))
+          (assert (plusp (length report)))
+          (when position
+            (assert (search (format nil "byte ~D" position) report) ()
+                    "~S report ~S omits its position" (type-of condition) report)))))))
+
 (cl-weave:describe "cl-deflate-kit option contracts"
   (cl-weave:it "rejects the unsupported deflate options and flush modes"
     ;; Finite domain: each keyword combination the API refuses.
@@ -451,9 +484,6 @@ output to OUTPUT-PATHNAME."
                    input produced)
         (assert (equalp input (gzip-decode (%read-octets produced) :unbounded t))
                 () "we disagreed with gzip -~D output" external-level)))))
-
-(defun %octets (string)
-  (map '(vector (unsigned-byte 8)) #'char-code string))
 
 (defun run-tests ()
   (unless (cl-weave:run-all :pass-with-no-tests nil)
