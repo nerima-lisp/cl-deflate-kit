@@ -352,8 +352,10 @@
                     (and (integerp octet) (<= 0 octet 255)))
                   value))))
 
-(defun inflate (octets &key (start 0) end max-output allow-trailing
-                        max-output-bytes unbounded truncate-at size-hint
+(defun inflate (octets &key (start 0) end (max-output nil max-output-p)
+                        allow-trailing
+                        (max-output-bytes nil max-output-bytes-p)
+                        unbounded truncate-at size-hint
                         (window-size 32768))
   "Decode OCTETS as a raw RFC 1951 DEFLATE stream.
 
@@ -366,6 +368,8 @@ consumed from START."
   (when (and unbounded (or max-output max-output-bytes))
     (error 'deflate-error
            :message "UNBOUNDED cannot be combined with an output limit."))
+  (when (and max-output-p max-output-bytes-p)
+    (error 'deflate-error :message "specify only one output limit"))
   (setf max-output-bytes
         (if unbounded nil
             (or max-output max-output-bytes
@@ -473,6 +477,8 @@ consumed from START."
   (when (and unbounded (or max-output-bytes-p max-output-p))
     (error 'deflate-error
            :message "UNBOUNDED cannot be combined with an output limit."))
+  (when (and max-output-bytes-p max-output-p)
+    (error 'deflate-error :message "specify only one output limit"))
   (when max-output-p (setf max-output-bytes max-output))
   (when unbounded (setf max-output-bytes nil))
   (unless (or (and unbounded (null max-output-bytes))

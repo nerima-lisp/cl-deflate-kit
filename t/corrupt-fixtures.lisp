@@ -338,6 +338,39 @@ checksum errors, never a limit error and never a bare DEFLATE-ERROR."
       (%prop-expect-error 'deflate-error
                           (lambda () (zlib-decode zlib :max-output limit
                                                        :max-output-bytes limit)))
+      ;; :MAX-OUTPUT is an alias of :MAX-OUTPUT-BYTES; giving both is the plain
+      ;; conflict error, never a size error or a decode, whether they agree or not.
+      (flet ((conflict (thunk)
+               (let ((condition (%prop-expect-error 'deflate-error thunk)))
+                 (assert (eq 'deflate-error (type-of condition)) ()
+                         "expected the conflict error, got ~S" (type-of condition))
+                 (assert (search "only one" (deflate-error-message condition))))))
+        (dolist (other (list limit (1+ limit) (* 2 (1+ size))))
+          (conflict (lambda () (inflate raw :max-output limit :max-output-bytes other)))
+          (conflict (lambda () (make-inflate-stream :max-output limit
+                                                    :max-output-bytes other)))
+          (conflict (lambda () (gzip-decode gzip :max-output limit
+                                                 :max-output-bytes other)))
+          (conflict (lambda () (zlib-decode zlib :max-output limit
+                                                 :max-output-bytes other))))
+      ;; Naming both keywords is the conflict even when one value is NIL, and
+      ;; whichever keyword comes first.
+      (dolist (pair (list (cons nil nil) (cons nil limit) (cons limit nil)))
+        (conflict (lambda () (inflate raw :max-output (car pair)
+                                          :max-output-bytes (cdr pair))))
+        (conflict (lambda () (inflate raw :max-output-bytes (cdr pair)
+                                          :max-output (car pair))))
+        (conflict (lambda () (make-inflate-stream :max-output (car pair)
+                                                  :max-output-bytes (cdr pair))))
+        (conflict (lambda () (make-inflate-stream :max-output-bytes (cdr pair)
+                                                  :max-output (car pair)))))
+      ;; Naming one keyword is not a conflict: NIL asks for the default limit in
+      ;; INFLATE and is an invalid limit for a stream, as before.
+      (dolist (key '(:max-output :max-output-bytes))
+        (assert (equalp input (inflate raw key nil)))
+        (let ((condition (%prop-expect-error 'inflate-invalid-data
+                                             (lambda () (make-inflate-stream key nil)))))
+          (assert (eq :invalid-output-limit (inflate-error-reason condition))))))
       ;; GZIP-DECODE-PREFIX requires a non-negative :MAX-OUTPUT.
       (%prop-expect-error 'type-error (lambda () (gzip-decode-prefix gzip)))
       (%prop-expect-error 'type-error
