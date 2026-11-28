@@ -16,6 +16,11 @@
   as `inflate` does. `crc32` used to return the checksum of nothing for
   `:start` past `:end` and an array-index error for `:end` past the end;
   `adler32` signaled a bounding-indices error.
+- Report the whole decode in the `inflate-size-limit-exceeded` that `gzip-decode`
+  signals for a multi-member stream. `deflate-output-limit-limit` was the budget
+  left for the failing member and `inflate-error-observed` its own size. They are
+  now the limit the caller set and the total output size, including the literal
+  or back-reference copy that was refused.
 
 ## 0.4.0
 

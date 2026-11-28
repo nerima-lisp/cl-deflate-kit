@@ -168,11 +168,11 @@ its decoded octets."
                                     :initial-element 65))
            (members (%prop-concat (gzip-encode large) (gzip-encode #(66)))))
       (assert (equalp large (gzip-decode (gzip-encode large))))
-      ;; Only the type is asserted: for a later member the condition reports
-      ;; the member's remaining budget, not the aggregate limit (see the
-      ;; deviation ledger entry for gzip-decode limit reporting).
-      (%prop-expect-error 'inflate-size-limit-exceeded
-                          (lambda () (gzip-decode members)))
+      ;; The second member's first octet is the first one past the limit.
+      (let ((condition (%prop-expect-error 'inflate-size-limit-exceeded
+                                           (lambda () (gzip-decode members)))))
+        (assert (= limit (deflate-output-limit-limit condition)))
+        (assert (= (1+ limit) (inflate-error-observed condition))))
       (assert (= (1+ limit) (length (gzip-decode members :unbounded t)))))))
 
 (cl-weave:describe "cl-deflate-kit zlib headers"
