@@ -120,10 +120,13 @@
 
 (cl-weave:describe "cl-deflate-kit condition reports"
   (cl-weave:it "prints a report for each condition class the library signals, naming the byte when it has one"
-    ;; Finite domain: one instance of each condition class.  CHECKSUM-ERROR is
-    ;; left out: its report cannot be printed (deviation ledger entry).
+    ;; Finite domain: one instance of each condition class.
     (let* ((input (%prop-octets :text 3 40))
            (frame (%ref-zstd-frame (list (list :raw (%prop-octets :text 4 10)))))
+           (damaged-gzip (let ((encoded (gzip-encode input)))
+                           (%prop-corrupt encoded (- (length encoded) 8) 1)))
+           (damaged-zlib (let ((encoded (zlib-encode input)))
+                           (%prop-corrupt encoded (1- (length encoded)) 1)))
            (deflater (make-deflater)))
       (deflater-finish deflater)
       (dolist (call (list
@@ -134,6 +137,11 @@
                      (lambda () (deflate input :level 10))
                      (lambda () (deflater-write deflater input))
                      (lambda () (deflate input :raw nil))
+                     (lambda () (gzip-decode damaged-gzip))
+                     (lambda () (zlib-decode damaged-zlib))
+                     (lambda () (zstd-decode (%ref-zstd-frame
+                                              (list (list :raw (%prop-octets :text 4 10)))
+                                              :checksum t :corrupt-checksum 1)))
                      (lambda () (zstd-decode (%ref-octets)))
                      (lambda () (zstd-decode frame :max-output-bytes 1))
                      (lambda () (zstd-decode frame :max-input-bytes 1))
@@ -147,9 +155,39 @@
                (report (princ-to-string condition))
                (position (deflate-error-position condition)))
           (assert (plusp (length report)))
+          ;; Container errors carry a reason instead of a message, so only
+          ;; the checksum error is asked for one.
+          (when (typep condition 'checksum-error)
+            (assert (stringp (deflate-error-message condition))))
           (when position
             (assert (search (format nil "byte ~D" position) report) ()
                     "~S report ~S omits its position" (type-of condition) report)))))))
+
+(cl-weave:describe "cl-deflate-kit checksum error reports"
+  (cl-weave:it-property "a checksum failure prints as Invalid <FORMAT> checksum (expected X, got Y)"
+      ((shape (%prop-gen-shape :max-length 300))
+       (level (%prop-gen-level))
+       (container (%prop-gen-pick '(:gzip :zlib)))
+       (index (%prop-gen-below 4))
+       (mask (cl-weave:gen-integer :min 1 :max 255)))
+    (let* ((input (%prop-shape-octets shape))
+           (encoded (%prop-encode container input level))
+           (gzip-p (eq container :gzip))
+           (trailer (- (length encoded) (if gzip-p 8 4)))
+           (damaged (%prop-corrupt encoded (+ trailer index) mask))
+           ;; The stored value is little-endian in gzip and big-endian in zlib.
+           (stored (loop for offset below 4
+                         sum (ash (aref damaged (+ trailer offset))
+                                  (* 8 (if gzip-p offset (- 3 offset))))))
+           (actual (if gzip-p (%prop-crc32 input) (%prop-adler32 input)))
+           (condition (%prop-expect-error 'checksum-error
+                                          (lambda () (%prop-decode container damaged)))))
+      (assert (string= (format nil "Invalid ~A checksum (expected ~8,'0X, got ~8,'0X)"
+                               (if gzip-p "GZIP" "ZLIB") stored actual)
+                       (princ-to-string condition)))
+      (assert (eq container (deflate-error-format condition)))
+      (assert (stringp (deflate-error-reason condition)))
+      (assert (stringp (deflate-error-message condition))))))
 
 (cl-weave:describe "cl-deflate-kit option contracts"
   (cl-weave:it "rejects the unsupported deflate options and flush modes"

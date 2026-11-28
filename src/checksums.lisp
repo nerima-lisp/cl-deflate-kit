@@ -9,11 +9,15 @@
                     (deflate-error-reason condition)))))
 
 (define-condition checksum-error (deflate-error)
-  ((expected :initarg :expected :reader checksum-error-expected)
+  ((format :initarg :format :reader deflate-error-format)
+   (reason :initarg :reason :reader deflate-error-reason)
+   (expected :initarg :expected :reader checksum-error-expected)
    (actual :initarg :actual :reader checksum-error-actual))
+  (:default-initargs :message "Checksum mismatch.")
   (:report (lambda (condition stream)
-            (format stream "Invalid ~A checksum (expected ~8,'0X, got ~8,'0X)"
+            (format stream "Invalid ~A checksum~@[ at byte ~D~] (expected ~8,'0X, got ~8,'0X)"
                     (deflate-error-format condition)
+                    (deflate-error-position condition)
                     (checksum-error-expected condition)
                     (checksum-error-actual condition)))))
 
