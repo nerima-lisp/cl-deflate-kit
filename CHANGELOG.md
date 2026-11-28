@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.5.0
+
 - Print `checksum-error` reports. Printing one used to signal
   `no-applicable-method-error`, and `deflate-error-message` was unbound. The
   condition now has `deflate-error-format` and `deflate-error-reason`, and
