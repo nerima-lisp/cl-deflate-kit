@@ -147,6 +147,12 @@ All three conditions also inherit `deflate-error-message` and
 the zero-based byte offset of the first input byte rejected by
 `:max-input-bytes`.
 
+`crc32` and `adler32` accept `:start` and `:end`. A range that is not inside the
+input (a negative or non-integer `:start`, `:start` past `:end`, or `:end` past the
+length) signals `inflate-invalid-data` with reason `:invalid-input-range`, the
+same condition `inflate` reports for a bad `:start`/`:end`. `:initial` is the
+starting register value and is unchanged.
+
 The public API covers raw DEFLATE, zlib, gzip, Brotli, CRC-32, Adler-32, and
 stream codecs. `deflater-write` returns newly available complete compressed bytes;
 `deflater-finish` returns the remaining bytes. `inflate-stream-push` retains
