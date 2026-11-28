@@ -245,3 +245,45 @@ its decoded octets."
         (let ((condition (%prop-expect-error 'invalid-container-error
                                              (lambda () (zlib-decode damaged)))))
           (assert (not (typep condition 'unsupported-container-error))))))))
+
+(cl-weave:describe "cl-deflate-kit container error messages"
+  (cl-weave:it-property "a container error has a message that matches its report and names its reason"
+      ((shape (%prop-gen-shape :max-length 120))
+       (level (%prop-gen-level))
+       (kind (%prop-gen-below 5))
+       (cut (cl-weave:gen-integer :min 0 :max 40))
+       (id (cl-weave:gen-integer :min 1 :max 255)))
+    (let* ((input (%prop-shape-octets shape))
+           (gzip (gzip-encode input :level level))
+           (zlib (zlib-encode input :level level))
+           (blocks (list (list :raw (%ref-octets 1 2 3))))
+           (condition
+             (%prop-expect-error
+              'invalid-container-error
+              (ecase kind
+                ;; A gzip member or zlib stream cut inside its framing.
+                (0 (lambda () (gzip-decode (subseq gzip 0 (mod cut 10)))))
+                (1 (lambda () (zlib-decode (subseq zlib 0 (mod cut 6)))))
+                ;; A damaged gzip signature.
+                (2 (lambda () (gzip-decode (%prop-corrupt gzip 0 (1+ (mod id 255))))))
+                ;; Unsupported containers: a zlib preset dictionary and a
+                ;; Zstandard frame that names a dictionary.
+                (3 (lambda () (zlib-decode (%ref-zlib-stream (%ref-deflate nil) input
+                                                             :fdict t))))
+                (4 (lambda ()
+                     (zstd-decode (%ref-zstd-frame blocks :dictionary-id-bytes 1
+                                                          :dictionary-id id)))))))
+           (message (deflate-error-message condition)))
+      (assert (stringp message))
+      (assert (string= message (princ-to-string condition)))
+      (assert (search (princ-to-string (deflate-error-reason condition)) message))
+      (assert (search (princ-to-string (deflate-error-format condition)) message))
+      (assert (eq (> kind 2) (typep condition 'unsupported-container-error)))
+      ;; A message given explicitly takes precedence over the report.
+      (let ((given (format nil "given ~D" id)))
+        (assert (string= given
+                         (deflate-error-message
+                          (make-condition (type-of condition)
+                                          :message given
+                                          :format (deflate-error-format condition)
+                                          :reason (deflate-error-reason condition)))))))))

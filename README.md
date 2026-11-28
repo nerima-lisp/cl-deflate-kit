@@ -135,6 +135,9 @@ zlib framing signals `invalid-container-error`. Checksum failures signal
 `deflate-error-message` and prints as
 `Invalid GZIP checksum (expected 0000002A, got 0000002B)`; when the position is
 known (Zstandard) the report reads `Invalid ZSTD checksum at byte N (expected …`.
+For `invalid-container-error` and `unsupported-container-error`,
+`deflate-error-message` returns the report text unless a message was given
+explicitly, which takes precedence.
 
 `brotli-invalid-data` reports malformed Brotli data and is a subtype of
 `deflate-error`. `brotli-size-limit-exceeded` is a subtype of
