@@ -401,3 +401,60 @@ COUNT).  CONTENT-SIZE-BYTES is NIL (absent), 1 (single segment only), 2, 4 or
                                   (dictionary-id-bytes 0))
   "Octets before the first block header, including the magic number."
   (+ 5 (if single-segment 0 1) dictionary-id-bytes (or content-size-bytes 0)))
+
+;;; RFC 7932 Brotli: stream header, uncompressed and metadata meta-blocks.
+
+(defun %ref-brotli-window-bits (bits window)
+  "Write the WBITS field for WINDOW (10 through 24)."
+  (cond ((= window 16) (%ref-put bits 0 1))
+        ((= window 17) (%ref-put bits #b0000001 7))
+        ((<= 18 window 24)
+         (%ref-put bits 1 1) (%ref-put bits (- window 17) 3))
+        ((<= 10 window 15)
+         (%ref-put bits 1 1) (%ref-put bits 0 3) (%ref-put bits (- window 8) 3))
+        (t (error "Unsupported window ~D." window))))
+
+(defun %ref-brotli-uncompressed (bits octets)
+  "Write an uncompressed meta-block holding OCTETS (1 through 2^24 octets)."
+  (let* ((length-1 (1- (length octets)))
+         (nibbles (max 4 (ceiling (integer-length length-1) 4))))
+    (%ref-put bits 0 1)                       ; ISLAST
+    (%ref-put bits (- nibbles 4) 2)           ; MNIBBLES
+    (%ref-put bits length-1 (* 4 nibbles))    ; MLEN - 1
+    (%ref-put bits 1 1)                       ; ISUNCOMPRESSED
+    (%ref-align bits)
+    (%ref-put-octets bits octets)))
+
+(defun %ref-brotli-metadata (bits skipped)
+  "Write a metadata meta-block that skips the octets of SKIPPED."
+  (let* ((length (length skipped))
+         ;; MSKIPLEN - 1 occupies MSKIPBYTES octets, and a multi-octet field
+         ;; must not end in a zero octet, so one octet is the minimum.
+         (skip-bytes (if (zerop length)
+                         0
+                         (max 1 (ceiling (integer-length (1- length)) 8)))))
+    (%ref-put bits 0 1)                       ; ISLAST
+    (%ref-put bits 3 2)                       ; MNIBBLES = 0 (metadata)
+    (%ref-put bits 0 1)                       ; reserved
+    (%ref-put bits skip-bytes 2)
+    (when (plusp skip-bytes)
+      (%ref-put bits (1- length) (* 8 skip-bytes)))
+    (%ref-align bits)
+    (%ref-put-octets bits skipped)))
+
+(defun %ref-brotli-stream (window pieces)
+  "A Brotli stream with the given WINDOW and PIECES, each (:DATA OCTETS) or
+(:METADATA OCTETS), ended by an empty final meta-block."
+  (let ((bits (%ref-make-bits)))
+    (%ref-brotli-window-bits bits window)
+    (dolist (piece pieces)
+      (ecase (first piece)
+        (:data (%ref-brotli-uncompressed bits (second piece)))
+        (:metadata (%ref-brotli-metadata bits (second piece)))))
+    (%ref-put bits 3 2)                       ; ISLAST, ISLASTEMPTY
+    (%ref-bits-octets bits)))
+
+(defun %ref-brotli-output (pieces)
+  (apply #'%prop-concat
+         (loop for piece in pieces
+               when (eq (first piece) :data) collect (second piece))))

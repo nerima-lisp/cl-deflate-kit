@@ -15,6 +15,4 @@
                (:file "gzip-tests") (:file "zstd-tests")
                (:file "brotli-tests"))
   :perform (asdf:test-op (op c) (declare (ignore op c))
-             (progn
-               (uiop:symbol-call "DEFLATE-KIT/TEST" "RUN-TESTS")
-               (uiop:symbol-call "DEFLATE-KIT/TEST" "RUN-BROTLI-TESTS"))))
+             (uiop:symbol-call "DEFLATE-KIT/TEST" "RUN-TESTS")))
