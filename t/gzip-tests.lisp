@@ -63,6 +63,7 @@ its decoded octets."
                      (gzip-member-header-operating-system header)))
           ;; NIL means absent; an empty vector means present and empty.
           (assert (equalp fextra (gzip-member-header-fextra header)))
+          (assert (equalp fextra (gzip-member-header-extra header)))
           (assert (equalp fname (gzip-member-header-fname header)))
           (assert (equalp fcomment (gzip-member-header-fcomment header)))
           (assert (equal (and crc-p (logand (%prop-crc32 (subseq member 0 before-crc))
