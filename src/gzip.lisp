@@ -5,6 +5,7 @@
   flags mtime xfl os fextra fname fcomment fhcrc)
 (defun gzip-member-header-extra-flags (header) (gzip-member-header-xfl header))
 (defun gzip-member-header-operating-system (header) (gzip-member-header-os header))
+(defun gzip-member-header-extra (header) (gzip-member-header-fextra header))
 
 (defun %put-u16-le (octets index value)
   (setf (aref octets index) (ldb (byte 8 0) value)

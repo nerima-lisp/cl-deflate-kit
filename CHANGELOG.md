@@ -6,6 +6,8 @@
   `no-applicable-method-error`, and `deflate-error-message` was unbound. The
   condition now has `deflate-error-format` and `deflate-error-reason`, and
   reads `Invalid GZIP checksum (expected 0000002A, got 0000002B)`.
+- Define `gzip-member-header-extra`, the documented alias of
+  `gzip-member-header-fextra`. The symbol was exported but had no function.
 
 ## 0.4.0
 
