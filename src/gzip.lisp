@@ -32,7 +32,9 @@
   (error 'invalid-container-error :format :gzip :reason reason))
 
 (defun gzip-encode (data &key (level 6) (mtime 0) (filename nil) (comment nil))
-  "Wrap raw DEFLATE DATA in one RFC 1952 gzip member."
+  "Wrap raw DEFLATE DATA in one RFC 1952 gzip member.
+MTIME is an unsigned 32-bit integer."
+  (check-type mtime (unsigned-byte 32))
   (let* ((input (%octets data))
          (compressed (%deflate-raw input :level level))
          (name (and filename (%octets filename)))

@@ -26,6 +26,9 @@ DEFLATE octet vector. Compression levels 1-3 use fixed Huffman blocks; levels
 least 32 bytes. Level 0 uses stored blocks. `gzip-compress` and `zlib-compress`
 wrap the same raw codec.
 
+`gzip-encode` (alias `gzip-compress`) takes `:mtime` as an unsigned 32-bit
+integer, as RFC 1952 stores it; any other value signals `type-error`.
+
 Strings map each character directly to its character code as one octet, so
 character codes above 255 are rejected.
 

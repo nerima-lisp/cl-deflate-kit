@@ -8,6 +8,9 @@
   reads `Invalid GZIP checksum (expected 0000002A, got 0000002B)`.
 - Define `gzip-member-header-extra`, the documented alias of
   `gzip-member-header-fextra`. The symbol was exported but had no function.
+- Signal `type-error` from `gzip-encode` when `:mtime` is not an unsigned 32-bit
+  integer. It used to keep the low 32 bits, so `-1` became `4294967295` and
+  `4294967296` became `0`.
 
 ## 0.4.0
 
