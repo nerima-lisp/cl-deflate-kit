@@ -1,14 +1,14 @@
 (in-package #:deflate-kit/test)
 
-(defun %octets (string)
-  (map '(vector (unsigned-byte 8)) #'char-code string))
+;;; Raw DEFLATE, streaming, gzip and zlib specs that compare the decoders with
+;;; the reference constructions in oracles.lisp, plus the option contracts.
 
-(defun %assert-condition (type thunk)
-  (handler-case
-      (progn (funcall thunk) (error "Expected ~S" type))
-    (condition (condition)
-      (unless (typep condition type)
-        (error "Expected ~S, got ~S" type (type-of condition))))))
+(defun %ref-literal-tokens (octets)
+  (map 'list (lambda (octet) (list :lit octet)) octets))
+
+(defun %gen-seed () (cl-weave:gen-integer :min 0 :max 65534))
+
+(defun %gen-block-count () (cl-weave:gen-integer :min 1 :max 7))
 
 (defun %write-octets (pathname octets)
   (with-open-file (stream pathname :direction :output :if-exists :supersede
@@ -22,234 +22,449 @@
       (read-sequence output stream)
       output)))
 
-(defun %pattern-octets (length)
-  (let ((output (make-array length :element-type '(unsigned-byte 8))))
-    (loop for i below length
-          do (setf (aref output i) (char-code
-                                    (char "the quick brown fox jumps over the lazy dog "
-                                          (mod i 44)))))
-    output))
+(cl-weave:describe "cl-deflate-kit raw DEFLATE against reference streams"
+  (cl-weave:it "decodes the published fixed-Huffman vector for hello and agrees with the reference encoder"
+    ;; Single point: RFC 1951 section 3.2.6 fixed codes for five literals.
+    (let ((vector (%ref-octets 203 72 205 201 201 7 0))
+          (hello (%prop-string-octets "hello")))
+      (assert (equalp hello (inflate vector)))
+      (assert (equalp vector
+                      (%ref-deflate (list (list :fixed
+                                                (%ref-literal-tokens hello))))))
+      (multiple-value-bind (prefix consumed)
+          (inflate vector :truncate-at 4)
+        (assert (equalp (%prop-string-octets "hell") prefix))
+        (assert (null consumed)))))
 
-(defun %random-octets (length)
-  (let ((output (make-array length :element-type '(unsigned-byte 8)))
-        (state 2463534242))
-    (loop for i below length
-          do (setf state (logand #xffffffff (+ (* state 1664525) 1013904223))
-                   (aref output i) (ldb (byte 8 24) state)))
-    output))
+  (cl-weave:it-property "inflate decodes every stored and fixed-Huffman stream built from the RFC definitions"
+      ((seed (%gen-seed))
+       (block-count (%gen-block-count))
+       (size-hint (cl-weave:gen-integer :min 0 :max 600))
+       (truncate-at (cl-weave:gen-integer :min 0 :max 520)))
+    (let* ((blocks (%ref-random-deflate-blocks seed block-count))
+           (expected (%ref-deflate-output blocks))
+           (stream (%ref-deflate blocks)))
+      ;; SIZE-HINT reserves capacity and never changes the result.
+      (multiple-value-bind (decoded consumed) (inflate stream :size-hint size-hint)
+        (assert (equalp expected decoded))
+        (assert (= consumed (length stream))))
+      (multiple-value-bind (prefix consumed) (inflate stream :truncate-at truncate-at)
+        (assert (equalp (subseq expected 0 (min truncate-at (length expected)))
+                        prefix))
+        (if (<= truncate-at (length expected))
+            (assert (null consumed))
+            (assert (= consumed (length stream)))))))
 
-(defun %test-gzip-header-padding (input second)
-  (let ((checks 0))
-    (flet ((check (passed)
-             (incf checks)
-             (assert passed)))
-      (let* ((member (gzip-compress input :mtime #x89abcdef
-                                    :filename "hello.txt" :comment "kit test"))
-             (plain-member (gzip-compress second))
-             (empty-name-member
-               (gzip-compress input :filename "" :comment ""))
-             (empty-extra-member (%gzip-with-extra plain-member #()))
-             (joined nil)
-             (padding nil)
-             (garbage nil)
-             (mixed nil)
-             (inter-member-padding nil))
-        (setf (aref member 3) (logior (aref member 3) 1)
-              (aref member 8) 2
-              (aref member 9) 3
-              member (%gzip-with-extra member)
-              member (%gzip-with-header-crc member)
-              joined (concatenate '(vector (unsigned-byte 8))
-                                  member plain-member)
-              padding (concatenate '(vector (unsigned-byte 8)) joined #(0 0))
-              garbage (concatenate '(vector (unsigned-byte 8)) joined #(1))
-              mixed (concatenate '(vector (unsigned-byte 8)) joined #(0 1))
-              inter-member-padding
-                (concatenate '(vector (unsigned-byte 8)) member #(0) plain-member))
-        (multiple-value-bind (decoded headers) (gzip-decode member)
-          (check (equalp decoded input))
-          (check (= (length headers) 1))
-          (let ((header (first headers)))
-            (check (gzip-member-header-p header))
-            (check (= (gzip-member-header-flags header) #x1f))
-            (check (= (gzip-member-header-mtime header) #x89abcdef))
-            (check (= (gzip-member-header-xfl header) 2))
-            (check (= (gzip-member-header-os header) 3))
-            (check (equalp (gzip-member-header-fextra header) #(1 2 3)))
-            (check (equalp (gzip-member-header-fname header)
-                           (%octets "hello.txt")))
-            (check (equalp (gzip-member-header-fcomment header)
-                           (%octets "kit test")))
-            (check (= (gzip-member-header-fhcrc header)
-                      (logand (crc32 (subseq member 0 (%gzip-header-end member)))
-                              #xffff)))))
-        (multiple-value-bind (decoded headers) (gzip-decode plain-member)
-          (check (equalp decoded second))
-          (check (= (length headers) 1))
-          (let ((header (first headers)))
-            (check (zerop (gzip-member-header-flags header)))
-            (check (zerop (gzip-member-header-mtime header)))
-            (check (zerop (gzip-member-header-xfl header)))
-            (check (= (gzip-member-header-os header) 255))
-            (check (null (gzip-member-header-fextra header)))
-            (check (null (gzip-member-header-fname header)))
-            (check (null (gzip-member-header-fcomment header)))
-            (check (null (gzip-member-header-fhcrc header)))))
-        (multiple-value-bind (decoded headers)
-            (gzip-decode empty-name-member)
-          (declare (ignore decoded))
-          (let ((header (first headers)))
-            (check (equalp (gzip-member-header-fname header) #()))
-            (check (equalp (gzip-member-header-fcomment header) #()))
-            (check (= (gzip-member-header-flags header) 24))))
-        (multiple-value-bind (decoded headers)
-            (gzip-decode empty-extra-member)
-          (declare (ignore decoded))
-          (check (= (length headers) 1))
-          (check (equalp (gzip-member-header-fextra (first headers)) #()))
-          (check (= (gzip-member-header-flags (first headers)) 4)))
-        (multiple-value-bind (decoded headers) (gzip-decode joined)
-          (check (equalp decoded
-                         (concatenate '(vector (unsigned-byte 8)) input second)))
-          (check (= (length headers) 2))
-          (check (= (gzip-member-header-mtime (first headers)) #x89abcdef))
-          (check (equalp (gzip-member-header-fname (first headers))
-                         (%octets "hello.txt")))
-          (check (zerop (gzip-member-header-mtime (second headers))))
-          (check (null (gzip-member-header-fname (second headers))))
-          (check (zerop (gzip-member-header-flags (second headers)))))
-        (check (progn
-                 (%assert-condition 'invalid-container-error
-                                    (lambda () (gzip-decode padding)))
-                 t))
-        (multiple-value-bind (decoded headers)
-            (gzip-decode padding :allow-trailing-padding t)
-          (check (equalp decoded
-                         (concatenate '(vector (unsigned-byte 8)) input second)))
-          (check (= (length headers) 2)))
-        (check (equalp input
-                       (gzip-decode member :allow-trailing-padding t)))
-        (check (progn
-                 (%assert-condition
-                  'invalid-container-error
-                  (lambda () (gzip-decode garbage :allow-trailing-padding t)))
-                 t))
-        (check (progn
-                 (%assert-condition
-                  'invalid-container-error
-                  (lambda () (gzip-decode mixed :allow-trailing-padding t)))
-                 t))
-        (check (progn
-                 (%assert-condition
-                  'invalid-container-error
-                  (lambda ()
-                    (gzip-decode inter-member-padding
-                                 :allow-trailing-padding t)))
-                 t))
-        (check (progn
-                 (%assert-condition
-                  'invalid-container-error
-                  (lambda () (gzip-decode #(0 0) :allow-trailing-padding t)))
-                 t))))
-    (format t "Gzip header and padding checks passed: ~D~%" checks)
-    checks))
+  (cl-weave:it-property "inflate accepts a distance exactly when it fits the window"
+      ((seed (%gen-seed))
+       (block-count (%gen-block-count))
+       (choice (%prop-gen-below 5)))
+    (let* ((blocks (%ref-random-deflate-blocks seed block-count))
+           (expected (%ref-deflate-output blocks))
+           (stream (%ref-deflate blocks))
+           (farthest (%ref-max-distance blocks))
+           (window (max 256 (min 32768
+                                 (ecase choice
+                                   (0 (1- farthest)) (1 farthest) (2 (1+ farthest))
+                                   (3 256) (4 32768))))))
+      (if (<= farthest window)
+          (assert (equalp expected (inflate stream :window-size window)) ()
+                  "Distance ~D should fit window ~D." farthest window)
+          (let ((condition (%prop-expect-error
+                            'inflate-invalid-data
+                            (lambda () (inflate stream :window-size window)))))
+            (assert (eq :distance-before-output (inflate-error-reason condition)))
+            (assert (> (inflate-error-detail condition) window))))))
 
-(defun %gzip-header-end (gzip)
-  (let ((flags (aref gzip 3))
-        (index 10))
-    (when (logtest flags 4)
-      (incf index (+ 2 (logior (aref gzip index)
-                               (ash (aref gzip (1+ index)) 8)))))
-    (dolist (flag '(8 16))
-      (when (logtest flags flag)
-        (loop until (zerop (aref gzip index))
-              do (incf index))
-        (incf index)))
-    index))
+  (cl-weave:it-property "literal-only streams hit an output limit at exactly the first excess octet"
+      ((seed (%gen-seed))
+       (block-count (%gen-block-count))
+       (limit (cl-weave:gen-integer :min 0 :max 400)))
+    (let* ((blocks (%ref-random-deflate-blocks seed block-count :literal-only t))
+           (expected (%ref-deflate-output blocks))
+           (stream (%ref-deflate blocks))
+           (size (length expected)))
+      (dolist (bound (remove-duplicates (list limit 0 (max 0 (1- size)) size
+                                              (1+ size))))
+        (dolist (key '(:max-output-bytes :max-output))
+          (if (>= bound size)
+              (assert (equalp expected (inflate stream key bound)))
+              (let ((condition (%prop-expect-error
+                                'inflate-size-limit-exceeded
+                                (lambda () (inflate stream key bound)))))
+                (assert (= bound (deflate-output-limit-limit condition)))
+                (assert (= (1+ bound) (inflate-error-observed condition)))
+                (assert (eq :output-limit (inflate-error-reason condition)))))))))
 
-(defun %gzip-with-extra (gzip &optional (extra #(1 2 3)))
-  (let ((header (copy-seq (subseq gzip 0 10))))
-    (setf (aref header 3) (logior (aref header 3) 4))
-    (concatenate '(vector (unsigned-byte 8))
-                 header
-                 (vector (ldb (byte 8 0) (length extra))
-                         (ldb (byte 8 8) (length extra)))
-                 extra
-                 (subseq gzip 10))))
+  (cl-weave:it-property "a stored block whose length check fails, and a reserved block type, are rejected"
+      ((length (%prop-gen-below 65536))
+       (delta (cl-weave:gen-integer :min 1 :max 65535)))
+    (let ((nlen (logxor #xffff length)))
+      ;; Any NLEN other than the complement of LEN is a length mismatch.
+      (let ((condition (%prop-expect-error
+                        'inflate-invalid-data
+                        (lambda ()
+                          (inflate (%ref-octets-from-list
+                                    (append (list 1)
+                                            (%ref-u16-le length)
+                                            (%ref-u16-le
+                                             (logxor nlen delta)))))))))
+        (assert (eq :stored-length-mismatch (inflate-error-reason condition))))
+      ;; BTYPE 3 is reserved whatever follows it.
+      (let ((condition (%prop-expect-error
+                        'inflate-invalid-data
+                        (lambda ()
+                          (inflate (%ref-octets (logior 7 (ash (logand length 31) 3))
+                                                (ldb (byte 8 8) length)))))))
+        (assert (eq :reserved-block-type (inflate-error-reason condition)))))))
 
-(defun %gzip-with-header-crc (gzip &key corrupt)
-  (let* ((header-end (%gzip-header-end gzip))
-         (header (copy-seq (subseq gzip 0 header-end)))
-         (body (subseq gzip header-end))
-         (header-crc nil))
-    (setf (aref header 3) (logior (aref header 3) 2))
-    (setf header-crc (logand (crc32 header) #xffff))
-    (when corrupt (setf header-crc (logxor header-crc #xff)))
-    (concatenate '(vector (unsigned-byte 8)) header
-                 (vector (ldb (byte 8 0) header-crc)
-                         (ldb (byte 8 8) header-crc))
-                 body)))
+(cl-weave:describe "cl-deflate-kit option contracts"
+  (cl-weave:it "rejects the unsupported deflate options and flush modes"
+    ;; Finite domain: each keyword combination the API refuses.
+    (let ((input (%prop-octets :text 1 40)))
+      (%prop-expect-error 'deflate-error (lambda () (deflate input :raw nil)))
+      (%prop-expect-error 'deflate-error (lambda () (deflate input :sync-flush t)))
+      (%prop-expect-error 'deflate-error
+                          (lambda () (deflater-flush (make-deflater) :sync nil)))))
 
-(defun %gzip-executable ()
-  "gzip")
+  (cl-weave:it-property "compression levels outside 0 through 9 are rejected by every encoder"
+      ((raw-level (cl-weave:gen-integer :min -50 :max 60)))
+    (let* ((level (if (<= 0 raw-level 9) (+ raw-level 10) raw-level))
+           (input (%prop-octets :text level 20)))
+      (dolist (bad (list level (+ level 0.5) (format nil "~D" level) :fast nil))
+        (dolist (call (list (lambda () (deflate input :level bad))
+                            (lambda () (make-deflater :level bad))
+                            (lambda () (make-deflate-stream :level bad))))
+          (let ((condition (%prop-expect-error 'invalid-compression-level call)))
+            (assert (equal bad (invalid-compression-level-level condition))))))
+      (dolist (call (list (lambda () (gzip-encode input :level level))
+                          (lambda () (zlib-encode input :level level))))
+        (%prop-expect-error 'invalid-compression-level call))))
 
-(defun %external-gzip-round-trip (input &key (level 6) no-name)
-  (let* ((directory (uiop:temporary-directory))
-         (stem (format nil "cl-deflate-kit-~D" (get-internal-real-time)))
-         (source (merge-pathnames (format nil "~A-input" stem) directory))
-         (compressed (merge-pathnames (format nil "~A.gz" stem) directory))
-         (decoded (merge-pathnames (format nil "~A-output" stem) directory))
-         (gzip (%gzip-executable)))
-    (unwind-protect
-         (progn
-           (%write-octets source input)
-           (let ((ours (gzip-compress input :level level)))
-             (%write-octets compressed ours)
-             (uiop:run-program (list gzip "-dc" (namestring compressed))
-                              :output decoded :error-output :string)
-             (assert (equalp input (%read-octets decoded))))
-           (uiop:run-program (append (list gzip)
-                                     (if no-name '("-9" "-n") nil)
-                                     (list "-c" (namestring source)))
-                            :output compressed :error-output :string)
-           (assert (equalp input (gzip-decompress (%read-octets compressed)))))
-      (dolist (pathname (list source compressed decoded))
-        (when (probe-file pathname) (delete-file pathname))))))
+  (cl-weave:it-property "characters above 255 are rejected as data and as gzip header text"
+      ((code (cl-weave:gen-integer :min 256 :max 1114110))
+       (prefix (cl-weave:gen-integer :min 0 :max 12)))
+    (let ((text (concatenate 'string (make-string prefix :initial-element #\a)
+                             (string (code-char (min code 1114110))))))
+      (dolist (call (list (lambda () (deflate text))
+                          (lambda () (gzip-encode text))
+                          (lambda () (zlib-encode text))
+                          (lambda () (gzip-encode #(1) :filename text))
+                          (lambda () (gzip-encode #(1) :comment text))))
+        (%prop-expect-error 'type-error call))))
 
-(defun %streaming-one-byte-round-trip (input)
-  (let ((deflater (make-deflater :level 6)))
-    (loop for octet across input
-          do (deflater-write deflater
-                             (make-array 1 :element-type '(unsigned-byte 8)
-                                         :initial-contents (list octet)))
-             (deflater-flush deflater))
-    (deflater-finish deflater)
-    (assert (equalp input (inflate (deflater-output deflater))))))
+  (cl-weave:it-property "header text containing a NUL is rejected before encoding"
+      ((prefix (cl-weave:gen-integer :min 0 :max 12))
+       (suffix (cl-weave:gen-integer :min 0 :max 12))
+       (field (%prop-gen-below 2)))
+    (let ((text (concatenate 'string (make-string prefix :initial-element #\a)
+                             (string (code-char 0))
+                             (make-string suffix :initial-element #\b))))
+      (%prop-expect-error
+       'invalid-container-error
+       (lambda ()
+         (if (zerop field)
+             (gzip-encode #(1) :filename text)
+             (gzip-encode #(1) :comment text))))))
 
-(defun %stream-api-round-trip (input)
-  (let ((deflater (make-deflate-stream :level 6))
-        (chunks nil)
-        (inflater (make-inflate-stream)))
-    (push (deflate-stream-push deflater (subseq input 0 17)) chunks)
-    (push (deflate-stream-flush deflater) chunks)
-    (push (deflate-stream-push deflater (subseq input 17)) chunks)
-    (push (deflate-stream-finish deflater) chunks)
-    (let ((encoded (apply #'concatenate '(vector (unsigned-byte 8))
-                          (nreverse chunks))))
-      (loop for start from 0 below (length encoded) by 3
-            do (inflate-stream-push inflater
-                                    (subseq encoded start (min (+ start 3)
-                                                               (length encoded)))))
-      (assert (equalp input (inflate-stream-finish inflater))))))
+  (cl-weave:it-property "inflate reports an invalid option with the matching reason and does not for a valid one"
+      ((seed (%gen-seed))
+       (option (%prop-gen-below 6))
+       (raw (cl-weave:gen-integer :min -300 :max 40000))
+       (kind (%prop-gen-below 6))
+       (edge (%prop-gen-below 10))
+       (other (cl-weave:gen-integer :min 0 :max 5000)))
+    (let* ((blocks (%ref-random-deflate-blocks seed 3 :max-distance 200))
+           (expected (%ref-deflate-output blocks))
+           (stream (%ref-deflate blocks))
+           ;; Boundaries of the documented ranges, then values near them, then
+           ;; values over the whole range of window sizes.
+           (n (cond ((< edge 9) (nth edge '(-1 0 1 255 256 257 32767 32768 32769)))
+                    ((evenp raw) (- (mod raw 700) 300))
+                    (t raw)))
+           ;; Integers, plus a float, a string and a keyword, which are never valid.
+           (value (ecase kind
+                    ((0 1 2) n) (3 (+ n 0.5)) (4 (format nil "~D" n)) (5 :bad)))
+           (nonnegative (and (integerp value) (>= value 0)))
+           (start (- (mod raw (+ (length stream) 9)) 4))
+           (end (if (zerop (mod other 4))
+                    nil
+                    (- (mod other (+ (length stream) 9)) 4))))
+      (flet ((reason-of (thunk)
+               ;; The reason when THUNK signals invalid data, else NIL.  Any
+               ;; other outcome must be a library error: a valid option may
+               ;; still hit a limit or find the stream malformed.
+               (let ((condition (%prop-condition thunk)))
+                 (assert (or (null condition) (typep condition 'deflate-error)) ()
+                         "Unexpected ~S: ~A" (type-of condition) condition)
+                 (and (typep condition 'inflate-invalid-data)
+                      (inflate-error-reason condition)))))
+        (ecase option
+          (0 (let ((reason (reason-of (lambda () (inflate stream :max-output-bytes value)))))
+               (if nonnegative
+                   (assert (null reason))
+                   (assert (eq :invalid-output-limit reason)))))
+          (1 (let ((reason (reason-of (lambda () (inflate stream :truncate-at value)))))
+               (if nonnegative
+                   (assert (null reason))
+                   (assert (eq :invalid-truncate-at reason)))))
+          (2 (let ((reason (reason-of (lambda () (inflate stream :size-hint value)))))
+               (if nonnegative
+                   (assert (null reason))
+                   (assert (eq :invalid-size-hint reason)))))
+          (3 (let ((reason (reason-of (lambda () (inflate stream :window-size value)))))
+               (if (and (integerp value) (<= 256 value 32768))
+                   (assert (null reason))
+                   (assert (eq :invalid-window-size reason)))))
+          (4 (let ((reason (reason-of (lambda () (make-inflate-stream :max-output value)))))
+               (if nonnegative
+                   (assert (null reason))
+                   (assert (eq :invalid-output-limit reason)))))
+          (5 (let ((reason (reason-of (lambda () (inflate stream :start start :end end))))
+                   (valid (<= 0 start (or end (length stream)) (length stream))))
+               (if valid
+                   (assert (not (eq :invalid-input-range reason)))
+                   (assert (eq :invalid-input-range reason)))))))
+      (assert (equalp expected (inflate stream)))))
 
-(defun %assert-output-limit (compressed)
-  (let ((caught nil))
-    (handler-case (inflate compressed :max-output-bytes 4)
-      (inflate-size-limit-exceeded (condition)
-        (setf caught condition)))
-    (assert caught)
-    (assert (= 4 (deflate-output-limit-limit caught)))
-    (assert (= 5 (inflate-error-observed caught)))))
+  (cl-weave:it-property "inflate rejects an input that is not a vector of octets, and accepts every vector of octets"
+      ((items (cl-weave:gen-list (cl-weave:gen-integer :min -3 :max 301)
+                                 :min-length 0 :max-length 6))
+       (kind (%prop-gen-below 3)))
+    (let* ((input (ecase kind
+                    (0 (coerce items 'simple-vector))
+                    (1 (format nil "~{~A~}" items))
+                    (2 items)))
+           ;; A vector all of whose elements are octets, vacuously so when
+           ;; empty; strings hold characters and lists are not vectors.
+           (octets-p (and (vectorp input)
+                          (every (lambda (item) (and (integerp item) (<= 0 item 255)))
+                                 input)))
+           (condition (%prop-condition (lambda () (inflate input)))))
+      (assert (or (null condition) (typep condition 'deflate-error)))
+      (if octets-p
+          ;; Even a stream the decoder then finds malformed is not an input-type error.
+          (assert (not (and (typep condition 'inflate-invalid-data)
+                            (eq :invalid-input-type (inflate-error-reason condition)))))
+          (assert (and (typep condition 'inflate-invalid-data)
+                       (eq :invalid-input-type (inflate-error-reason condition)))))))
+
+  (cl-weave:it-property "UNBOUNDED cannot be combined with any output limit"
+      ((value (cl-weave:gen-integer :min 0 :max 5000))
+       (key (%prop-gen-pick '(:max-output-bytes :max-output))))
+    (let ((stream (%ref-deflate (list (list :stored (%prop-octets :text value 20))))))
+      (%prop-expect-error 'deflate-error
+                          (lambda () (inflate stream :unbounded t key value)))
+      (%prop-expect-error 'deflate-error
+                          (lambda () (make-inflate-stream :unbounded t key value))))))
+
+(cl-weave:describe "cl-deflate-kit streaming codecs"
+  (cl-weave:it-property "deflater and deflate-stream pieces concatenate to a stream that inflates to the input"
+      ((shape (%prop-gen-shape :max-length 1500))
+       (level (%prop-gen-level))
+       (plan (cl-weave:gen-list
+              (cl-weave:gen-tuple (cl-weave:gen-integer :min 0 :max 80)
+                                  (%prop-gen-below 3))
+              :min-length 0 :max-length 300)))
+    (let* ((input (%prop-shape-octets shape))
+           (deflater (make-deflater :level level))
+           (stream (make-deflate-stream :level level))
+           (pieces nil) (stream-pieces nil) (position 0))
+      (flet ((write-chunk (end)
+               (let ((chunk (subseq input position end)))
+                 (setf position end)
+                 (push (deflater-write deflater chunk) pieces)
+                 (push (deflate-stream-push stream chunk) stream-pieces))))
+        (loop for (length action) in plan
+              do (write-chunk (min (length input) (+ position length)))
+                 (when (= action 1)
+                   (let ((flushed (deflater-flush deflater)))
+                     (push flushed pieces)
+                     (push (deflate-stream-flush stream) stream-pieces)
+                     ;; RFC 1951 section 3.2.4: an empty stored block ends a sync flush.
+                     (assert (equalp #(0 0 255 255)
+                                     (subseq flushed (- (length flushed) 4)))))))
+        (write-chunk (length input)))
+      (push (deflater-finish deflater) pieces)
+      (push (deflate-stream-finish stream) stream-pieces)
+      (let ((joined (apply #'%prop-concat (reverse pieces))))
+        (assert (equalp joined (apply #'%prop-concat (reverse stream-pieces))))
+        (assert (equalp joined (deflater-output deflater)))
+        (multiple-value-bind (decoded consumed) (inflate joined)
+          (assert (equalp input decoded))
+          (assert (= consumed (length joined)))))
+      (dolist (call (list (lambda () (deflater-write deflater (%ref-octets)))
+                          (lambda () (deflater-flush deflater))
+                          (lambda () (deflater-finish deflater))))
+        (%prop-expect-error 'deflater-finished-error call))))
+
+  (cl-weave:it-property "inflate-stream decodes any chunking and enforces its limit at finish"
+      ((shape (%prop-gen-shape :max-length 1500))
+       (level (%prop-gen-level))
+       (widths (cl-weave:gen-list (cl-weave:gen-integer :min 0 :max 40)
+                                  :min-length 0 :max-length 12))
+       (limit (cl-weave:gen-integer :min 0 :max 1600)))
+    (let* ((input (%prop-shape-octets shape))
+           (encoded (deflate input :level level))
+           (size (length input)))
+      (flet ((push-all (stream)
+               (dolist (chunk (%ref-chunks encoded widths))
+                 (assert (null (inflate-stream-push stream chunk))))))
+        (let ((stream (make-inflate-stream)))
+          (push-all stream)
+          (assert (equalp input (inflate-stream-finish stream)))
+          (dolist (call (list (lambda () (inflate-stream-finish stream))
+                              (lambda () (inflate-stream-push stream encoded))))
+            (assert (eq :stream-finished
+                        (inflate-error-reason
+                         (%prop-expect-error 'inflate-invalid-data call))))))
+        (let ((stream (make-inflate-stream :unbounded t)))
+          (push-all stream)
+          (assert (equalp input (inflate-stream-finish stream))))
+        (dolist (bound (remove-duplicates (list limit (max 0 (1- size)) size)))
+          (dolist (key '(:max-output-bytes :max-output))
+            (let ((stream (make-inflate-stream key bound)))
+              (push-all stream)
+              (if (>= bound size)
+                  (assert (equalp input (inflate-stream-finish stream)))
+                  (let ((condition (%prop-expect-error
+                                    'inflate-size-limit-exceeded
+                                    (lambda () (inflate-stream-finish stream)))))
+                    (assert (= bound (deflate-output-limit-limit condition)))))))))))
+
+  (cl-weave:it-property "the compatibility names are the primary encoders and decoders"
+      ((shape (%prop-gen-shape :max-length 600))
+       (level (%prop-gen-level)))
+    (let ((input (%prop-shape-octets shape)))
+      (assert (equalp (gzip-encode input :level level)
+                      (gzip-compress input :level level)))
+      (assert (equalp (zlib-encode input :level level)
+                      (zlib-compress input :level level)))
+      (assert (equalp input (gzip-decompress (gzip-compress input :level level))))
+      (assert (equalp input (zlib-decompress (zlib-compress input :level level)))))))
+
+(cl-weave:describe "cl-deflate-kit large inputs"
+  (cl-weave:around-each (next)
+    ;; Each trial codes up to 200 KB through three containers.
+    (let ((cl-weave:*property-test-count* 16))
+      (funcall next)))
+  (cl-weave:it-property "round-trips inputs across several stored-block and window sizes"
+      ((size (cl-weave:gen-integer :min 60000 :max 200000))
+       (kind (%prop-gen-pick '(:random :text :periodic :zeros :runs :ramp)))
+       (seed (%gen-seed))
+       (level (%prop-gen-level)))
+    (let* ((input (%prop-octets kind seed size))
+           (raw (deflate input :level level)))
+      (assert (equalp input (inflate raw)))
+      (assert (equalp input (gzip-decode (gzip-encode input :level level)
+                                         :unbounded t)))
+      (assert (equalp input (zlib-decode (zlib-encode input :level level)
+                                         :max-output size)))
+      (when (zerop level)
+        (assert (= (length raw) (+ size (* 5 (ceiling size 65535))))))
+      ;; Repetitive input compresses; this is the 128 KiB text case the old
+      ;; example pinned at level 6.
+      (when (and (plusp level) (member kind '(:text :zeros :runs :ramp)))
+        (assert (< (length raw) size) ()
+                "~S input of ~D octets did not shrink at level ~D" kind size
+                level)))))
+
+(cl-weave:describe "cl-deflate-kit block types follow the documented levels"
+  (cl-weave:it-property "level 0 is stored, levels 1-3 fixed, and levels 4-9 dynamic from 32 octets"
+      ((shape (%prop-gen-shape :max-length 300))
+       (level (%prop-gen-level)))
+    (let* ((input (%prop-shape-octets shape))
+           (raw (deflate input :level level))
+           (first-bits (logand (aref raw 0) 7))
+           (expected (cond ((zerop level) #b001)
+                           ((and (>= level 4) (>= (length input) 32)) #b101)
+                           (t #b011))))
+      ;; The low bits are BFINAL (always 1 here) and BTYPE, least significant first.
+      (assert (= expected first-bits) ()
+              "level ~D size ~D: first block bits ~3,'0B, expected ~3,'0B"
+              level (length input) first-bits expected)
+      ;; The 32-octet threshold itself, whatever size the shape drew.
+      (dolist (size '(31 32 33))
+        (let* ((sample (%prop-octets (first shape) (second shape) size))
+               (bits (logand (aref (deflate sample :level level) 0) 7)))
+          (assert (= (cond ((zerop level) #b001)
+                           ((>= level 4) (if (>= size 32) #b101 #b011))
+                           (t #b011))
+                     bits)
+                  () "level ~D size ~D: first block bits ~3,'0B" level size bits))))))
+
+(cl-weave:describe "cl-deflate-kit checksums"
+  (cl-weave:it "reference checksums match the published check values"
+    ;; Single points: the CRC-32 and Adler-32 check values, and XXH64 of nothing.
+    (let ((digits (%prop-string-octets "123456789"))
+          (wikipedia (%prop-string-octets "Wikipedia")))
+      (assert (= #xcbf43926 (%prop-crc32 digits) (crc32 digits)))
+      (assert (= #x11e60398 (%prop-adler32 wikipedia) (adler32 wikipedia)))
+      (assert (= #xef46db3751d8e999 (%ref-xxh64 (%ref-octets))))))
+
+  (cl-weave:it-property "adler32 continues across any split and crc32 honours :start and :end"
+      ((shape (%prop-gen-shape :max-length 900))
+       (first-cut (cl-weave:gen-integer :min 0 :max 900))
+       (second-cut (cl-weave:gen-integer :min 0 :max 900)))
+    (let* ((input (%prop-shape-octets shape))
+           (low (min first-cut second-cut (length input)))
+           (high (min (max first-cut second-cut) (length input))))
+      (assert (= (adler32 input)
+                 (adler32 (subseq input low) :initial (adler32 (subseq input 0 low)))))
+      (assert (= (adler32 (subseq input low high))
+                 (adler32 input :start low :end high)))
+      (assert (= (crc32 (subseq input low high))
+                 (crc32 input :start low :end high)))
+      (assert (= (%prop-crc32 (subseq input low high))
+                 (crc32 input :start low :end high))))))
+
+(defun %run-gzip (arguments input-octets output-pathname)
+  "Run the host gzip program on INPUT-OCTETS with ARGUMENTS, writing standard
+output to OUTPUT-PATHNAME."
+  (uiop:with-temporary-file (:pathname source :type "in" :keep nil)
+    (%write-octets source input-octets)
+    (uiop:run-program (append (list "gzip") arguments (list (namestring source)))
+                      :output output-pathname :error-output :string)))
+
+(cl-weave:describe "cl-deflate-kit against the host gzip program"
+  (cl-weave:around-each (next)
+    ;; Every trial starts two external processes.
+    (let ((cl-weave:*property-test-count* 30))
+      (funcall next)))
+  (cl-weave:it-property "gzip -dc decodes our output and we decode gzip's output at every level"
+      ((shape (%prop-gen-shape :max-length 9000))
+       (level (%prop-gen-level))
+       (external-level (cl-weave:gen-map #'1+ (%prop-gen-below 9)))
+       (no-name (%prop-gen-pick '(nil t))))
+    ;; Host fact: this needs a gzip executable on PATH, as the old example did.
+    (let ((input (%prop-shape-octets shape)))
+      (uiop:with-temporary-file (:pathname ours :type "gz" :keep nil)
+        (uiop:with-temporary-file (:pathname decoded :type "out" :keep nil)
+          (%write-octets ours (gzip-encode input :level level))
+          (uiop:run-program (list "gzip" "-dc" (namestring ours))
+                            :output decoded :error-output :string)
+          (assert (equalp input (%read-octets decoded)) ()
+                  "gzip -dc disagreed with our level ~D output" level)))
+      (uiop:with-temporary-file (:pathname produced :type "gz" :keep nil)
+        (%run-gzip (append (list (format nil "-~D" external-level) "-c")
+                           (when no-name (list "-n")))
+                   input produced)
+        (assert (equalp input (gzip-decode (%read-octets produced) :unbounded t))
+                () "we disagreed with gzip -~D output" external-level)))))
+
+;;; The Zstandard examples below are replaced in the next change.
+
+(defun %octets (string)
+  (map '(vector (unsigned-byte 8)) #'char-code string))
+
+(defun %assert-condition (type thunk)
+  (handler-case
+      (progn (funcall thunk) (error "Expected ~S" type))
+    (condition (condition)
+      (unless (typep condition type)
+        (error "Expected ~S, got ~S" type (type-of condition))))))
+
+
 (defun %test-zstd-predefined-tables ()
   (let ((checks 0))
     (labels ((check (passed)
@@ -828,135 +1043,11 @@
     checks))
 
 (defun run-tests ()
-  (let* ((input (%octets "hello hello hello hello"))
-         (second (%octets "second member"))
-         (raw (deflate input))
-         (gzip (gzip-compress input :filename "hello.txt" :comment "kit test"))
-         (member-2 (gzip-compress second))
-         (zlib (zlib-compress input)))
-    (assert (equalp input (inflate raw)))
-    ;; RFC 1951 fixed-Huffman vector for the ASCII string "hello".
-    (assert (equalp (%octets "hello")
-                    (inflate #(203 72 205 201 201 7 0))))
-    (multiple-value-bind (prefix consumed)
-        (inflate #(203 72 205 201 201 7 0) :truncate-at 4)
-      (assert (equalp prefix (%octets "hell")))
-      (assert (null consumed)))
-    (assert (equalp input (inflate raw :size-hint 64)))
-    (assert (= #xcbf43926 (crc32 (%octets "123456789"))))
-    (assert (= #x11e60398 (adler32 (%octets "Wikipedia"))))
-    (assert (equalp input (gzip-decompress gzip)))
-    (let ((extra (gzip-decompress (%gzip-with-extra gzip))))
-      (assert (equalp input extra)))
-    (let ((bad-extra (copy-seq (%gzip-with-extra gzip))))
-      (setf (aref bad-extra 10) #xff
-            (aref bad-extra 11) #xff)
-      (%assert-condition 'invalid-container-error
-                         (lambda () (gzip-decompress bad-extra))))
-    (assert (equalp input
-                    (gzip-decompress (%gzip-with-header-crc gzip))))
-    (%assert-condition 'checksum-error
-                       (lambda ()
-                         (gzip-decompress
-                          (%gzip-with-header-crc gzip :corrupt t))))
-    (assert (equalp (concatenate '(vector (unsigned-byte 8)) input second)
-                    (gzip-decompress (concatenate '(vector (unsigned-byte 8))
-                                                  gzip member-2))))
-    ;; The default limit applies to the complete concatenated gzip stream.
-    (%assert-condition 'inflate-size-limit-exceeded
-                       (lambda ()
-                         (let* ((large (make-array (* 16 1024 1024)
-                                                   :element-type '(unsigned-byte 8)
-                                                   :initial-element 65))
-                                (members (concatenate '(vector (unsigned-byte 8))
-                                                      (gzip-compress large)
-                                                      (gzip-compress #(66)))))
-                           (gzip-decompress members))))
-    (assert (equalp input (zlib-decompress zlib)))
-    (%assert-condition 'inflate-invalid-data
-                       (lambda ()
-                         (let ((large (make-array 514
-                                                  :element-type '(unsigned-byte 8))))
-                           (loop for index below (length large)
-                                 do (setf (aref large index)
-                                          (if (= (mod index 257) 256)
-                                              99
-                                              (mod index 257))))
-                           (let* ((small-window (zlib-compress large))
-                                  (cmf #x08)
-                                  (flg (logand (aref small-window 1) #xe0))
-                                  (fcheck (mod (- 31 (mod (+ (ash cmf 8) flg)
-                                                             31))
-                                                  31)))
-                             (setf (aref small-window 0) cmf
-                                   (aref small-window 1) (logior flg fcheck))
-                             (zlib-decompress small-window)))))
-    (let ((bad (copy-seq gzip)))
-      (setf (aref bad (- (length bad) 8))
-            (logxor (aref bad (- (length bad) 8)) #xff))
-      (%assert-condition 'checksum-error (lambda () (gzip-decompress bad))))
-    (let ((bad (copy-seq zlib)))
-      (setf (aref bad (1- (length bad)))
-            (logxor (aref bad (1- (length bad))) #xff))
-      (%assert-condition 'checksum-error (lambda () (zlib-decompress bad))))
-    (%assert-condition 'unsupported-container-error
-                       (lambda ()
-                         (let ((dictionary (copy-seq zlib)))
-                           (let* ((cmf (aref dictionary 0))
-                                  (flg (logior (logand (aref dictionary 1) #xe0)
-                                               #x20))
-                                  (fcheck (mod (- 31 (mod (+ (ash cmf 8) flg)
-                                                           31))
-                                                31)))
-                             (setf (aref dictionary 1) (logior flg fcheck)))
-                           (zlib-decompress dictionary))))
-    (%assert-condition 'inflate-size-limit-exceeded
-                       (lambda () (gzip-decompress gzip :max-output 4)))
-    (%assert-condition 'inflate-size-limit-exceeded
-                       (lambda () (zlib-decompress zlib :max-output 4)))
-    (%assert-condition 'inflate-invalid-data
-                       (lambda () (inflate (make-array 1 :element-type '(unsigned-byte 8)
-                                                        :initial-contents '(7)))))
-    (%assert-condition 'inflate-invalid-data
-                       (lambda () (inflate (subseq raw 0 (1- (length raw))))))
-    (let ((random (%random-octets 32)))
-      (assert (equalp random (inflate (deflate random :level 6)))))
-    (dolist (level '(0 1 3 6 9))
-      (%external-gzip-round-trip (%pattern-octets 4097) :level level))
-    (%external-gzip-round-trip (%pattern-octets 4097) :level 9 :no-name t)
-    (dolist (size '(0 1 65535 65536 65537 131071))
-      (let ((data (if (zerop size) (make-array 0 :element-type '(unsigned-byte 8))
-                      (%pattern-octets size))))
-        (assert (equalp data (inflate (deflate data))))
-        (assert (equalp data (gzip-decompress (gzip-compress data))))
-        (assert (equalp data (zlib-decompress (zlib-compress data))))))
-    (let ((repetitive (%pattern-octets 131072))
-          (random (%random-octets 131072)))
-      (assert (< (length (deflate repetitive :level 6)) (length repetitive)))
-      (assert (equalp random (inflate (deflate random :level 6)))))
-    (%streaming-one-byte-round-trip (%pattern-octets 257))
-    (%stream-api-round-trip (%pattern-octets 257))
-    (%assert-output-limit (deflate (%pattern-octets 1024)))
-    (%assert-condition 'inflate-size-limit-exceeded
-                       (lambda ()
-                         (inflate (deflate (%pattern-octets 4))
-                                  :max-output-bytes 0)))
-    (%assert-condition 'inflate-invalid-data
-                       (lambda ()
-                         (inflate (concatenate '(vector (unsigned-byte 8))
-                                               raw #(0)))))
-    (%assert-condition 'deflate-error
-                       (lambda () (deflate input :raw nil)))
-    (%assert-condition 'deflate-error
-                       (lambda () (deflate input :sync-flush t)))
-    (%assert-condition 'deflate-error
-                       (lambda () (deflater-flush (make-deflater) :sync nil)))
-    (progn
-      (%test-gzip-header-padding input second)
-      (run-codec-contract-tests)
-      (progn
-        (%test-zstd-predefined-tables)
-        (%test-zstd-api-contract)
-        (progn (%test-zstd) (%test-zstd-security-regressions))))
-    (format t "FR-002 focused tests passed~%")
-    t))
+  (unless (cl-weave:run-all :pass-with-no-tests nil)
+    (error "cl-weave reported a failing spec."))
+  (%test-zstd-predefined-tables)
+  (%test-zstd-api-contract)
+  (%test-zstd)
+  (%test-zstd-security-regressions)
+  (format t "FR-002 focused tests passed~%")
+  t)

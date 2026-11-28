@@ -56,7 +56,7 @@
 
   (cl-weave:it "round-trips every container for every length to 40 and across block and window boundaries"
     (dolist (size (append (loop for size from 0 to 40 collect size)
-                          '(257 258 259 32767 32768 32769 65535 65536 65537)))
+                          '(257 258 259 32767 32768 32769 65535 65536 65537 131071 131072)))
       (dolist (kind *prop-shape-kinds*)
         (let ((input (%prop-octets kind size size)))
           (dolist (level '(0 1 4 9))
@@ -188,8 +188,3 @@
       (when (plusp (length input))
         (assert (equalp input (gzip-decode-prefix damaged
                                                   :max-output (length input))))))))
-
-(defun run-codec-contract-tests ()
-  (unless (cl-weave:run-all :pass-with-no-tests nil)
-    (error "cl-weave reported a codec contract failure."))
-  t)

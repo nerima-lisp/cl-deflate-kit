@@ -10,9 +10,9 @@
   :in-order-to ((test-op (test-op "cl-deflate-kit/test"))))
 (asdf:defsystem "cl-deflate-kit/test"
   :depends-on ("cl-deflate-kit" "cl-weave") :pathname "t" :serial t
-  :components ((:file "package") (:file "corrupt-fixtures")
+  :components ((:file "package") (:file "corrupt-fixtures") (:file "oracles")
                (:file "codec-property-tests") (:file "tests")
-               (:file "brotli-tests"))
+               (:file "gzip-tests") (:file "brotli-tests"))
   :perform (asdf:test-op (op c) (declare (ignore op c))
              (progn
                (uiop:symbol-call "DEFLATE-KIT/TEST" "RUN-TESTS")

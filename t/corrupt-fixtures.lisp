@@ -57,11 +57,13 @@ random pattern (long-distance matches), and a counting ramp.")
     out))
 
 ;;; cl-weave v1.3.0 draws integers as (mod state limit) from a linear
-;;; congruential generator modulo 2^31.  The low bits of such a generator repeat
-;;; with a short period, so when a property draws a fixed number of values per
-;;; trial, a binding whose range size is even (a power-of-two factor) can take
-;;; the same value in every trial.  Every generator below therefore draws from a
-;;; range of odd size; empty and tiny lengths are covered by exhaustive specs.
+;;; congruential generator modulo 2^31 (unchanged in v1.6.0).  The low bits of
+;;; such a generator repeat with a short period, so when a property draws a
+;;; fixed number of values per trial, a binding whose range size is a power of
+;;; two can take the same value in every trial, and two adjacent bindings with
+;;; even range sizes are functionally dependent.  Every generator below
+;;; therefore draws from a range of odd size; empty and tiny lengths are
+;;; covered by exhaustive specs.
 
 (defun %prop-gen-below (count)
   "Generate an integer in [0, COUNT) from an odd-sized underlying range."
