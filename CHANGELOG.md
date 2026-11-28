@@ -11,6 +11,11 @@
 - Signal `type-error` from `gzip-encode` when `:mtime` is not an unsigned 32-bit
   integer. It used to keep the low 32 bits, so `-1` became `4294967295` and
   `4294967296` became `0`.
+- Validate the `:start` and `:end` of `crc32` and `adler32`. A range outside the
+  input now signals `inflate-invalid-data` with reason `:invalid-input-range`,
+  as `inflate` does. `crc32` used to return the checksum of nothing for
+  `:start` past `:end` and an array-index error for `:end` past the end;
+  `adler32` signaled a bounding-indices error.
 
 ## 0.4.0
 

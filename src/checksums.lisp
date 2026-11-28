@@ -80,35 +80,48 @@
     (error 'type-error :datum max-output :expected-type '(or null (integer 0 *))))
   max-output)
 
+(defun %checksum-range (start end length)
+  "Return END, or LENGTH when END is NIL, once 0 <= START <= END <= LENGTH holds.
+Signal the condition INFLATE reports for a bad :START/:END otherwise."
+  (let ((end (or end length)))
+    (unless (and (integerp start) (integerp end) (<= 0 start end length))
+      (error 'inflate-invalid-data :message "The input range is invalid."
+                                   :reason :invalid-input-range
+                                   :detail (list start end length)))
+    end))
+
 (defun crc32 (data &key (initial #xffffffff) (start 0) end)
   "Return the IEEE CRC-32 of DATA as an unsigned 32-bit integer."
   (let* ((source (%octets data))
-         (octets (if (typep source
-                            (quote (simple-array (unsigned-byte 8) (*))))
-                     source
-                     (make-array (length source)
-                                 :element-type (quote (unsigned-byte 8))
-                                 :initial-contents source)))
-         (end (or end (length octets)))
-         (table +crc32-table+)
-         (crc (%u32 initial)))
-    (declare (type (simple-array (unsigned-byte 8) (*)) octets)
-             (type fixnum start end)
-             (type (simple-array (unsigned-byte 32) (256)) table)
-             (type (unsigned-byte 32) crc)
-             (optimize (speed 3) (safety 1)))
-    (loop for index fixnum from start below end
-          do (setf crc
-                   (logxor (aref table
-                                 (logand (logxor crc (aref octets index)) #xff))
-                           (ash crc -8))))
-    (%u32 (logxor crc #xffffffff))))
+         ;; Checked before the declarations below, which assume fixnum bounds.
+         (end (%checksum-range start end (length source))))
+    (let* ((octets (if (typep source
+                              (quote (simple-array (unsigned-byte 8) (*))))
+                       source
+                       (make-array (length source)
+                                   :element-type (quote (unsigned-byte 8))
+                                   :initial-contents source)))
+           (table +crc32-table+)
+           (crc (%u32 initial)))
+      (declare (type (simple-array (unsigned-byte 8) (*)) octets)
+               (type fixnum start end)
+               (type (simple-array (unsigned-byte 32) (256)) table)
+               (type (unsigned-byte 32) crc)
+               (optimize (speed 3) (safety 1)))
+      (loop for index fixnum from start below end
+            do (setf crc
+                     (logxor (aref table
+                                   (logand (logxor crc (aref octets index)) #xff))
+                             (ash crc -8))))
+      (%u32 (logxor crc #xffffffff)))))
 
 (defun adler32 (data &key (initial 1) (start 0) end)
   "Return the Adler-32 of DATA as an unsigned 32-bit integer."
-  (let ((a (logand initial #xffff))
-        (b (logand (ash initial -16) #xffff)))
-    (loop for byte across (subseq (%octets data) start end)
+  (let* ((octets (%octets data))
+         (end (%checksum-range start end (length octets)))
+         (a (logand initial #xffff))
+         (b (logand (ash initial -16) #xffff)))
+    (loop for byte across (subseq octets start end)
           do (setf a (mod (+ a byte) 65521)
                    b (mod (+ b a) 65521)))
     (logior (ash b 16) a)))

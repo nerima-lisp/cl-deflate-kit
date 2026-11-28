@@ -487,7 +487,51 @@
       (assert (= (crc32 (subseq input low high))
                  (crc32 input :start low :end high)))
       (assert (= (%prop-crc32 (subseq input low high))
-                 (crc32 input :start low :end high))))))
+                 (crc32 input :start low :end high)))))
+
+  (cl-weave:it-property "crc32 and adler32 accept exactly the ranges inside the input and report any other"
+      ((shape (%prop-gen-shape :max-length 120))
+       (start-raw (cl-weave:gen-integer :min -8 :max 130))
+       (end-raw (cl-weave:gen-integer :min -8 :max 130))
+       (end-pick (%prop-gen-below 4))
+       (kind (%prop-gen-below 6))
+       (end-kind (%prop-gen-below 4))
+       (edge (%prop-gen-below 8)))
+    (let* ((input (%prop-shape-octets shape))
+           (size (length input))
+           ;; Around the ends of the input and around START = END, then anything.
+           (non-integer (>= kind 4))
+           (non-integer-end (and (not non-integer) (>= end-kind 2)))
+           ;; A float or string START lies inside the input and END is open, so
+           ;; its type is the only thing wrong with the range.  Likewise a float
+           ;; or string END lies between an integer START and the end of the
+           ;; input, and a float is even equal to an integer.
+           (start-number (cond ((or non-integer non-integer-end) (mod start-raw (1+ size)))
+                               (t (case edge (2 size) (3 (1+ size)) (t start-raw)))))
+           (end-number (when non-integer-end
+                         (+ start-number (mod end-raw (1+ (- size start-number))))))
+           (end (cond (non-integer nil)
+                      (non-integer-end (if (= end-kind 2)
+                                           (float end-number 1d0)
+                                           (format nil "~D" end-number)))
+                      (t (case edge
+                           (0 (1+ size)) (1 size) (4 (1- start-number))
+                           (t (if (zerop end-pick) nil end-raw))))))
+           ;; Integers, plus a float and a string, which are never valid.
+           (start (case kind (4 (+ start-number 0.5)) (5 (format nil "~D" start-number))
+                    (t start-number)))
+           (resolved-end (or end size))
+           (valid (and (integerp start) (integerp resolved-end)
+                       (<= 0 start resolved-end size))))
+      (dolist (pair (list (cons #'crc32 #'%prop-crc32) (cons #'adler32 #'%prop-adler32)))
+        (flet ((checksum () (funcall (car pair) input :start start :end end)))
+          (if valid
+              (assert (= (funcall (cdr pair) (subseq input start resolved-end))
+                         (checksum)))
+              (let ((condition (%prop-expect-error 'inflate-invalid-data #'checksum)))
+                (assert (eq :invalid-input-range (inflate-error-reason condition)))
+                (assert (equal (list start resolved-end size)
+                               (inflate-error-detail condition))))))))))
 
 (defun %run-gzip (arguments input-octets output-pathname)
   "Run the host gzip program on INPUT-OCTETS with ARGUMENTS, writing standard
