@@ -122,7 +122,10 @@ Exceeding gzip's aggregate 16 MiB output limit signals
 `inflate-size-limit-exceeded`, a subtype of `deflate-output-limit`.
 Malformed raw DEFLATE payloads signal `inflate-invalid-data`; malformed gzip or
 zlib framing signals `invalid-container-error`. Checksum failures signal
-`checksum-error`.
+`checksum-error`, which has `deflate-error-format`, `deflate-error-reason` and
+`deflate-error-message` and prints as
+`Invalid GZIP checksum (expected 0000002A, got 0000002B)`; when the position is
+known (Zstandard) the report reads `Invalid ZSTD checksum at byte N (expected …`.
 
 `brotli-invalid-data` reports malformed Brotli data and is a subtype of
 `deflate-error`. `brotli-size-limit-exceeded` is a subtype of

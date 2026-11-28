@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Print `checksum-error` reports. Printing one used to signal
+  `no-applicable-method-error`, and `deflate-error-message` was unbound. The
+  condition now has `deflate-error-format` and `deflate-error-reason`, and
+  reads `Invalid GZIP checksum (expected 0000002A, got 0000002B)`.
+
 ## 0.4.0
 
 - Add the public Brotli decoder API: `brotli-decode`, `make-brotli-stream`,
