@@ -1,7 +1,7 @@
 (require :asdf)
 
 (pushnew (uiop:pathname-directory-pathname
-          (truename (merge-pathnames "../README.md" *load-truename*)))
+          (truename (merge-pathnames "../README.org" *load-truename*)))
          asdf:*central-registry* :test #'equal)
 (asdf:load-system "cl-deflate-kit")
 

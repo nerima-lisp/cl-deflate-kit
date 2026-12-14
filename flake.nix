@@ -30,7 +30,7 @@
             version = "0.5.0";
             src = self;
             dontBuild = true;
-            installPhase = "mkdir -p $out/share/common-lisp/source/cl-deflate-kit; cp -r *.asd src t README.md CHANGELOG.md LICENSE $out/share/common-lisp/source/cl-deflate-kit/";
+            installPhase = "mkdir -p $out/share/common-lisp/source/cl-deflate-kit; cp -r *.asd src t README.org LICENSE $out/share/common-lisp/source/cl-deflate-kit/";
             meta.license = pkgs.lib.licenses.mit;
           };
         }
