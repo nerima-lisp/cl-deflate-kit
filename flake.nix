@@ -2,8 +2,12 @@
   description = "Pure Common Lisp DEFLATE, zlib and gzip codecs.";
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    orgsite = {
+      url = "github:nerima-lisp/orgsite/v0.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     cl-weave = {
-      url = "github:nerima-lisp/cl-weave/v1.3.0";
+      url = "github:nerima-lisp/cl-weave/v1.7.0";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
@@ -12,6 +16,7 @@
       self,
       nixpkgs,
       cl-weave,
+      orgsite,
       ...
     }:
     let
@@ -37,6 +42,11 @@
       );
       checks = each (
         system: pkgs: {
+          docs = pkgs.runCommand "cl-deflate-kit-docs" {
+            nativeBuildInputs = [ orgsite.packages.${system}.default ];
+          } ''
+            orgsite build ${./docs} "$out"
+          '';
           default = pkgs.stdenvNoCC.mkDerivation {
             pname = "cl-deflate-kit-check";
             version = "0.5.0";
@@ -50,10 +60,7 @@
               export HOME="$TMPDIR/home"
               mkdir -p "$HOME"
               export CL_SOURCE_REGISTRY="$PWD//:${cl-weave.packages.${system}.default}/share/common-lisp/source//"
-              sbcl --noinform --non-interactive \
-                --eval '(require :asdf)' \
-                --load cl-deflate-kit.asd \
-                --eval '(asdf:test-system "cl-deflate-kit")'
+              sbcl --noinform --script run-tests.lisp
             '';
             installPhase = "touch $out";
           };
@@ -82,7 +89,7 @@
             ];
             text = ''export CL_SOURCE_REGISTRY="$PWD//:${
               cl-weave.packages.${system}.default
-            }/share/common-lisp/source//"; sbcl --noinform --non-interactive --eval '(require :asdf)' --eval '(asdf:test-system "cl-deflate-kit")' '';
+            }/share/common-lisp/source//"; sbcl --noinform --script run-tests.lisp '';
           };
         in
         {

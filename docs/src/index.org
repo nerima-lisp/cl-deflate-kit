@@ -1,0 +1,18 @@
+#+TITLE: cl-deflate-kit
+
+cl-deflate-kit provides Common Lisp DEFLATE, zlib, and gzip codecs, plus Brotli and Zstandard decompression. The public package is =deflate-kit=.
+
+* Getting started
+With the system available to ASDF, compress and decompress an octet vector:
+
+#+begin_src lisp
+(require :asdf)
+(asdf:load-system "cl-deflate-kit")
+(let* ((input (make-array 3 :element-type '(unsigned-byte 8)
+                           :initial-contents '(1 2 3)))
+       (compressed (deflate-kit:deflate input)))
+  (assert (equalp input (deflate-kit:inflate compressed))))
+#+end_src
+
+* Output limits
+Decompression has default output limits. The limits and supported keywords differ by API; see the [[https://github.com/nerima-lisp/cl-deflate-kit/blob/main/README.org][README]] before processing untrusted input.

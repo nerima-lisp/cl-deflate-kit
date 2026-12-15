@@ -1,0 +1,6 @@
+#+TITLE: cl-deflate-kit
+#+DESCRIPTION: Common Lisp compression and decompression codecs
+#+SITE_URL: https://nerima-lisp.github.io/cl-deflate-kit/
+#+REPO_URL: https://github.com/nerima-lisp/cl-deflate-kit
+
+- [[file:src/index.org][Home]]
