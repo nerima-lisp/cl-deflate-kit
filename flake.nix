@@ -42,11 +42,14 @@
       );
       checks = each (
         system: pkgs: {
-          docs = pkgs.runCommand "cl-deflate-kit-docs" {
-            nativeBuildInputs = [ orgsite.packages.${system}.default ];
-          } ''
-            orgsite build ${./docs} "$out"
-          '';
+          docs =
+            pkgs.runCommand "cl-deflate-kit-docs"
+              {
+                nativeBuildInputs = [ orgsite.packages.${system}.default ];
+              }
+              ''
+                orgsite build ${./docs} "$out"
+              '';
           default = pkgs.stdenvNoCC.mkDerivation {
             pname = "cl-deflate-kit-check";
             version = "0.5.0";
